@@ -5,7 +5,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-playmatic}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-playmatic_secret}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD requerido}
       POSTGRES_DB: ${POSTGRES_DB:-playmatic_db}
     volumes:
       - postgres_data:/var/lib/postgresql/data
@@ -28,13 +28,13 @@ services:
       --appendonly yes
       --maxmemory 512mb
       --maxmemory-policy noeviction
-      --requirepass ${REDIS_PASSWORD:-playmatic_redis_secret}
+      --requirepass ${REDIS_PASSWORD:?REDIS_PASSWORD requerido}
     volumes:
       - redis_data:/data
     ports:
       - "127.0.0.1:6379:6379"
     healthcheck:
-      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-playmatic_redis_secret}", "ping"]
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:?REDIS_PASSWORD requerido}", "ping"]
       interval: 10s
       timeout: 5s
       retries: 5

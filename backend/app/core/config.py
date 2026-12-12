@@ -26,7 +26,7 @@ class Settings(BaseSettings):
     POSTGRES_HOST: str = "localhost"
     POSTGRES_PORT: int = 5432
     POSTGRES_USER: str = "playmatic"
-    POSTGRES_PASSWORD: str = "playmatic_secret"
+    POSTGRES_PASSWORD: str = ""
     POSTGRES_DB: str = "playmatic_db"
     DB_POOL_SIZE: int = Field(default=20, ge=5, le=100)
     DB_MAX_OVERFLOW: int = Field(default=10, ge=0, le=50)
@@ -34,7 +34,7 @@ class Settings(BaseSettings):
     # Redis Configuration
     REDIS_HOST: str = "localhost"
     REDIS_PORT: int = 6379
-    REDIS_PASSWORD: str | None = "playmatic_redis_secret"
+    REDIS_PASSWORD: str | None = ""
     REDIS_DB: int = 0
     WEBHOOK_DEDUP_TTL_SECONDS: int = Field(default=86400, ge=60)
     TENANT_SECRET_CACHE_TTL_SECONDS: int = Field(default=300, ge=30)
@@ -43,7 +43,7 @@ class Settings(BaseSettings):
     META_GRAPH_API_VERSION: str = "v21.0"
     META_APP_ID: str = "1412249054133616"
     META_INSTAGRAM_APP_ID: str = "1381584746822382"
-    META_INSTAGRAM_APP_SECRET: str = "678baf4d73b238f97709387480b785d6"
+    META_INSTAGRAM_APP_SECRET: str = ""
     META_MASTER_VERIFY_TOKEN: str = "playmatic_master_verify_token_change_me"
     META_MASTER_APP_SECRET: str = "playmatic_master_app_secret_change_me"
     META_PAGE_ID: str = "1398996086634668"
