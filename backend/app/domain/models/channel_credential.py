@@ -5,6 +5,7 @@ from sqlalchemy import Boolean, Enum, ForeignKey, Index, String, Text, UniqueCon
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from app.core.crypto import EncryptedText
 from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
 from app.domain.enums import ChannelType
 
@@ -52,12 +53,12 @@ class ChannelCredential(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         comment="Human-readable phone number (e.g. +34600000000) or Instagram handle (@restaurante)",
     )
     access_token: Mapped[str] = mapped_column(
-        Text,
+        EncryptedText,
         nullable=False,
         comment="Meta Graph API System User or Page long-lived access token",
     )
     app_secret: Mapped[str | None] = mapped_column(
-        String(256),
+        EncryptedText,
         nullable=True,
         comment="Optional tenant-dedicated Meta App Secret override for X-Hub-Signature-256",
     )
