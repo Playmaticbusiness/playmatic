@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   BookOpen,
   CheckCircle2,
+  Pencil,
   Plus,
   Search,
   Sparkles,
@@ -136,8 +137,9 @@ export default function MenuAndAllergensPage() {
   const [isSaving, setIsSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
 
-  // New Dish Modal
+  // Create / Edit Dish Modal
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [editingDishId, setEditingDishId] = useState<string | null>(null);
   const [dishName, setDishName] = useState("");
   const [dishCategory, setDishCategory] =
     useState<MenuKnowledgeItem["category"]>("Principales");
@@ -146,6 +148,39 @@ export default function MenuAndAllergensPage() {
   const [dishAllergens, setDishAllergens] = useState<string[]>([]);
   const [dishCeliacSafe, setDishCeliacSafe] = useState(false);
   const [dishVegan, setDishVegan] = useState(false);
+
+  const resetDishForm = () => {
+    setEditingDishId(null);
+    setDishName("");
+    setDishCategory("Principales");
+    setDishPrice("18,50 €");
+    setDishDescription("");
+    setDishAllergens([]);
+    setDishCeliacSafe(false);
+    setDishVegan(false);
+  };
+
+  const openCreateModal = () => {
+    resetDishForm();
+    setIsModalOpen(true);
+  };
+
+  const openEditModal = (dish: MenuKnowledgeItem) => {
+    setEditingDishId(dish.id);
+    setDishName(dish.name);
+    setDishCategory(dish.category);
+    setDishPrice(dish.price);
+    setDishDescription(dish.description);
+    setDishAllergens([...dish.allergens]);
+    setDishCeliacSafe(dish.is_celiac_safe);
+    setDishVegan(dish.is_vegan);
+    setIsModalOpen(true);
+  };
+
+  const closeModal = () => {
+    setIsModalOpen(false);
+    resetDishForm();
+  };
 
   const filteredItems = useMemo(() => {
     return items.filter((item) => {
@@ -191,11 +226,11 @@ export default function MenuAndAllergensPage() {
     }
   };
 
-  const handleAddDish = async (e: React.FormEvent) => {
+  const handleSaveDish = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!dishName.trim()) return;
-    const newItem: MenuKnowledgeItem = {
-      id: `dish-${Date.now()}`,
+
+    const dishFields = {
       name: dishName.trim(),
       category: dishCategory,
       price: dishPrice.trim() || "Consultar",
@@ -203,16 +238,23 @@ export default function MenuAndAllergensPage() {
       allergens: dishAllergens,
       is_celiac_safe: dishCeliacSafe,
       is_vegan: dishVegan,
-      available: true,
     };
-    const next = [newItem, ...items];
+
+    const next: MenuKnowledgeItem[] = editingDishId
+      ? items.map((item) =>
+          item.id === editingDishId ? { ...item, ...dishFields } : item
+        )
+      : [
+          {
+            id: `dish-${Date.now()}`,
+            ...dishFields,
+            available: true,
+          },
+          ...items,
+        ];
+
     setItems(next);
-    setIsModalOpen(false);
-    setDishName("");
-    setDishDescription("");
-    setDishAllergens([]);
-    setDishCeliacSafe(false);
-    setDishVegan(false);
+    closeModal();
     await persistMenuToTenant(next);
   };
 
@@ -265,7 +307,7 @@ export default function MenuAndAllergensPage() {
           <Button
             variant="primary"
             size="md"
-            onClick={() => setIsModalOpen(true)}
+            onClick={openCreateModal}
             leftIcon={<Plus className="h-4 w-4" />}
           >
             Añadir Plato / Referencia
@@ -479,29 +521,46 @@ export default function MenuAndAllergensPage() {
                     : "AGOTADO HOY (Clic para Reponer)"}
                 </button>
 
-                <button
-                  type="button"
-                  disabled={isSaving}
-                  onClick={() => handleDeleteDish(dish.id)}
-                  className="inline-flex items-center gap-1 rounded-lg p-1.5 text-xs text-zinc-500 transition-colors hover:bg-rose-500/15 hover:text-rose-400"
-                  title="Eliminar plato de la base de conocimiento"
-                >
-                  <Trash2 className="h-4 w-4" />
-                </button>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={isSaving}
+                    onClick={() => openEditModal(dish)}
+                    className="inline-flex items-center gap-1 rounded-lg p-1.5 text-xs text-zinc-500 transition-colors hover:bg-[#00f2fe]/15 hover:text-[#00f2fe]"
+                    title="Editar plato"
+                    aria-label={`Editar ${dish.name}`}
+                  >
+                    <Pencil className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSaving}
+                    onClick={() => handleDeleteDish(dish.id)}
+                    className="inline-flex items-center gap-1 rounded-lg p-1.5 text-xs text-zinc-500 transition-colors hover:bg-rose-500/15 hover:text-rose-400"
+                    title="Eliminar plato de la base de conocimiento"
+                    aria-label={`Eliminar ${dish.name}`}
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
               </div>
             </div>
           ))}
         </div>
       )}
 
-      {/* Modal: Nuevo Plato */}
+      {/* Modal: Crear / Editar Plato */}
       <Modal
         isOpen={isModalOpen}
-        onClose={() => setIsModalOpen(false)}
-        title="Añadir Plato a la Carta"
-        description="Registra los ingredientes y alérgenos para responder consultas de clientes."
+        onClose={closeModal}
+        title={editingDishId ? "Editar Plato de la Carta" : "Añadir Plato a la Carta"}
+        description={
+          editingDishId
+            ? "Actualiza los ingredientes, precio o alérgenos del plato en la base de conocimiento."
+            : "Registra los ingredientes y alérgenos para responder consultas de clientes."
+        }
       >
-        <form onSubmit={handleAddDish} className="space-y-4">
+        <form onSubmit={handleSaveDish} className="space-y-4">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <div className="sm:col-span-2">
               <Input
@@ -604,12 +663,12 @@ export default function MenuAndAllergensPage() {
             <Button
               type="button"
               variant="outline"
-              onClick={() => setIsModalOpen(false)}
+              onClick={closeModal}
             >
               Cancelar
             </Button>
             <Button type="submit" variant="primary" isLoading={isSaving}>
-              Guardar en Carta RAG
+              {editingDishId ? "Guardar Cambios" : "Guardar en Carta RAG"}
             </Button>
           </div>
         </form>

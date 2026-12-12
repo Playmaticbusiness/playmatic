@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import {
+  AlertCircle,
   Bot,
   CheckCircle2,
   Clock,
@@ -12,11 +13,12 @@ import {
   ShieldCheck,
   Users,
 } from "lucide-react";
-import { playmaticApi } from "@/lib/api";
+import { ApiClientError, playmaticApi } from "@/lib/api";
 import { useDashboardContext } from "@/lib/dashboardContext";
 import type {
   MyChannelsConfigResponse,
   OperatingHoursRead,
+  OperatingHoursUpsertItem,
 } from "@/types/api";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -69,6 +71,10 @@ export default function SettingsPage() {
   const [isSaving, setIsSaving] = useState(false);
   const [savedSuccess, setSavedSuccess] = useState(false);
 
+  const [isSavingHours, setIsSavingHours] = useState(false);
+  const [hoursSavedSuccess, setHoursSavedSuccess] = useState(false);
+  const [hoursError, setHoursError] = useState<string | null>(null);
+
   const loadChannels = useCallback(async () => {
     try {
       const cfg = await playmaticApi.clients.getMyChannels();
@@ -116,6 +122,63 @@ export default function SettingsPage() {
       );
     } catch {
       // Non-blocking
+    }
+  };
+
+  const updateOperatingHour = (
+    shiftId: string,
+    patch: Partial<
+      Pick<OperatingHoursRead, "open_time" | "close_time" | "is_closed">
+    >
+  ) => {
+    setOperatingHours((prev) =>
+      prev.map((shift) =>
+        shift.id === shiftId ? { ...shift, ...patch } : shift
+      )
+    );
+    setHoursSavedSuccess(false);
+    setHoursError(null);
+  };
+
+  const handleSaveOperatingHours = async () => {
+    setHoursSavedSuccess(false);
+    setHoursError(null);
+
+    const invalidShift = operatingHours.find(
+      (shift) => !shift.is_closed && (!shift.open_time || !shift.close_time)
+    );
+    if (invalidShift) {
+      const dayLabel =
+        DAY_NAMES[invalidShift.day_of_week] || `Día ${invalidShift.day_of_week}`;
+      setHoursError(
+        `Indica hora de apertura y cierre para ${dayLabel} (${invalidShift.shift_name}).`
+      );
+      return;
+    }
+
+    setIsSavingHours(true);
+    try {
+      const payload: OperatingHoursUpsertItem[] = operatingHours.map(
+        (shift) => ({
+          day_of_week: shift.day_of_week,
+          shift_name: shift.shift_name,
+          open_time: String(shift.open_time || "00:00").slice(0, 5),
+          close_time: String(shift.close_time || "00:00").slice(0, 5),
+          is_closed: shift.is_closed,
+        })
+      );
+      const updated = await playmaticApi.settings.upsertOperatingHours(payload);
+      setOperatingHours(updated);
+      setHoursSavedSuccess(true);
+      setTimeout(() => setHoursSavedSuccess(false), 4000);
+    } catch (err) {
+      setHoursError(
+        err instanceof ApiClientError
+          ? err.message
+          : "No se pudieron guardar los horarios de cocina. Inténtalo de nuevo."
+      );
+    } finally {
+      setIsSavingHours(false);
     }
   };
 
@@ -386,35 +449,131 @@ export default function SettingsPage() {
           />
         </div>
 
-        {/* Operating Hours Summary */}
+        {/* Operating Hours Editor */}
         {operatingHours.length > 0 && (
-          <div className="rounded-xl border border-white/10 bg-[#121316]/80 p-4">
-            <h3 className="font-display text-[10px] font-bold uppercase tracking-wider text-zinc-400">
-              Turnos Semanales de Cocina Configurados
-            </h3>
-            <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="space-y-3 rounded-xl border border-white/10 bg-[#121316]/80 p-4">
+            <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+              <div>
+                <h3 className="font-display text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+                  Turnos Semanales de Cocina Configurados
+                </h3>
+                <p className="mt-0.5 text-xs text-zinc-500">
+                  Modifica los horarios de apertura y cierre o marca un turno
+                  como cerrado.
+                </p>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                isLoading={isSavingHours}
+                onClick={handleSaveOperatingHours}
+                leftIcon={<Save className="h-3.5 w-3.5" />}
+              >
+                Guardar horarios
+              </Button>
+            </div>
+
+            {hoursSavedSuccess && (
+              <div className="flex items-center gap-2.5 rounded-xl border border-emerald-500/35 bg-emerald-500/12 px-3.5 py-2.5 text-xs font-semibold text-emerald-300">
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+                <span>Horarios de cocina guardados correctamente.</span>
+              </div>
+            )}
+
+            {hoursError && (
+              <div className="flex items-center gap-2.5 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3.5 py-2.5 text-xs font-semibold text-rose-300">
+                <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
+                <span>{hoursError}</span>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               {operatingHours.map((shift) => (
                 <div
                   key={shift.id}
-                  className="flex items-center justify-between rounded-xl border border-white/8 bg-[#16181d] px-3 py-2 text-xs"
+                  className={`space-y-2.5 rounded-xl border px-3 py-2.5 text-xs transition-colors ${
+                    shift.is_closed
+                      ? "border-rose-500/20 bg-[#16181d]/60"
+                      : "border-white/8 bg-[#16181d]"
+                  }`}
                 >
-                  <div>
-                    <span className="font-semibold text-white">
-                      {DAY_NAMES[shift.day_of_week] ||
-                        `Día ${shift.day_of_week}`}
-                    </span>
-                    <span className="ml-1.5 text-zinc-400">
-                      ({shift.shift_name})
-                    </span>
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <span className="font-semibold text-white">
+                        {DAY_NAMES[shift.day_of_week] ||
+                          `Día ${shift.day_of_week}`}
+                      </span>
+                      <span className="ml-1.5 text-zinc-400">
+                        ({shift.shift_name})
+                      </span>
+                    </div>
+                    <label className="inline-flex cursor-pointer select-none items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={shift.is_closed}
+                        onChange={(e) =>
+                          updateOperatingHour(shift.id, {
+                            is_closed: e.target.checked,
+                          })
+                        }
+                        className="h-3.5 w-3.5 rounded border-white/20 bg-[#121316] accent-rose-500 focus:ring-[#00f2fe]"
+                      />
+                      <span
+                        className={
+                          shift.is_closed
+                            ? "font-semibold text-rose-300"
+                            : "text-zinc-400"
+                        }
+                      >
+                        Cerrado
+                      </span>
+                    </label>
                   </div>
-                  {shift.is_closed ? (
-                    <Badge variant="danger">Cerrado</Badge>
-                  ) : (
-                    <span className="font-mono font-semibold text-[#00f2fe]">
-                      {String(shift.open_time).slice(0, 5)} –{" "}
-                      {String(shift.close_time).slice(0, 5)}
-                    </span>
-                  )}
+
+                  <div className="flex items-end gap-2">
+                    <div className="flex-1">
+                      <label
+                        htmlFor={`open-${shift.id}`}
+                        className="mb-1 block text-[10px] font-semibold uppercase tracking-wider text-zinc-500"
+                      >
+                        Apertura
+                      </label>
+                      <input
+                        id={`open-${shift.id}`}
+                        type="time"
+                        value={String(shift.open_time).slice(0, 5)}
+                        disabled={shift.is_closed}
+                        onChange={(e) =>
+                          updateOperatingHour(shift.id, {
+                            open_time: e.target.value,
+                          })
+                        }
+                        className="w-full rounded-lg border border-white/10 bg-[#121316] px-2.5 py-1.5 font-mono text-xs text-[#00f2fe] [color-scheme:dark] focus:border-[#00f2fe] focus:outline-none disabled:cursor-not-allowed disabled:opacity-40"
+                      />
+                    </div>
+                    <span className="pb-1.5 text-zinc-500">–</span>
+                    <div className="flex-1">
+                      <label
+                        htmlFor={`close-${shift.id}`}
+                        className="mb-1 block text-[10px] font-semibold uppercase tracking-wider text-zinc-500"
+                      >
+                        Cierre
+                      </label>
+                      <input
+                        id={`close-${shift.id}`}
+                        type="time"
+                        value={String(shift.close_time).slice(0, 5)}
+                        disabled={shift.is_closed}
+                        onChange={(e) =>
+                          updateOperatingHour(shift.id, {
+                            close_time: e.target.value,
+                          })
+                        }
+                        className="w-full rounded-lg border border-white/10 bg-[#121316] px-2.5 py-1.5 font-mono text-xs text-[#00f2fe] [color-scheme:dark] focus:border-[#00f2fe] focus:outline-none disabled:cursor-not-allowed disabled:opacity-40"
+                      />
+                    </div>
+                  </div>
                 </div>
               ))}
             </div>
