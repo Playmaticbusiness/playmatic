@@ -52,7 +52,21 @@ app.get('/webhook', (req: Request, res: Response) => {
 app.post(
     '/webhook',
     (req: Request, _res: Response, next) => {
-        console.log(`\n📬 [POST /webhook] Petición entrante de Meta recibida.`);
+        const body = req.body as Partial<InstagramWebhookPayload> | undefined;
+        const isParsedPayload =
+            body !== null &&
+            typeof body === 'object' &&
+            !Array.isArray(body) &&
+            (req.rawBody !== undefined || Object.keys(body).length > 0);
+
+        if (isParsedPayload) {
+            const entryCount = Array.isArray(body.entry) ? body.entry.length : 0;
+            console.log(
+                `\n📬 [POST /webhook] Petición entrante de Meta recibida: object=${body.object ?? 'desconocido'}, entries=${entryCount}`
+            );
+        } else {
+            console.log(`\n📬 [POST /webhook] Petición entrante de Meta recibida.`);
+        }
         next();
     },
     verifyMetaSignature,

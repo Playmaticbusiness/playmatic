@@ -78,9 +78,10 @@ export function verifyMetaSignature(req: Request, res: Response, next: NextFunct
         }
 
         // Firma válida y verificada
+        console.log('[Seguridad Webhook] Firma válida.');
         next();
-    } catch (error) {
-        console.error('[Seguridad Webhook] Error durante la validación de la firma:', error);
+    } catch {
+        console.warn('[Seguridad Webhook] Petición rechazada: excepción durante la validación de la firma.');
         res.status(403).json({ error: 'Forbidden: Signature verification failed' });
     }
 }
