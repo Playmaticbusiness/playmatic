@@ -16,12 +16,22 @@ declare global {
  * enviada por los servidores de Meta en peticiones POST de Webhook.
  */
 export function verifyMetaSignature(req: Request, res: Response, next: NextFunction): void {
-    const signatureHeader = (req.headers['x-hub-signature-256'] || req.headers['x-hub-signature']) as string | undefined;
+    const rawHeader = req.headers['x-hub-signature-256'] ?? req.headers['x-hub-signature'];
 
-    // Si no hay cabecera de firma (frecuente en el botón "Test" del panel web de Meta Developers)
-    if (!signatureHeader) {
-        console.warn('⚠️ [Seguridad Webhook] Petición sin cabecera de firma X-Hub-Signature (típico del botón Test del panel web). Permitiendo evento para pruebas.');
-        return next();
+    if (rawHeader === undefined) {
+        if (config.ALLOW_UNSIGNED_WEBHOOKS) {
+            console.warn('⚠️ [Seguridad Webhook] Petición sin cabecera de firma permitida por ALLOW_UNSIGNED_WEBHOOKS=true (solo desarrollo/pruebas).');
+            return next();
+        }
+        console.warn('[Seguridad Webhook] Petición rechazada: falta la cabecera X-Hub-Signature.');
+        res.status(403).json({ error: 'Forbidden: Missing signature header' });
+        return;
+    }
+
+    if (typeof rawHeader !== 'string' || rawHeader.trim() === '') {
+        console.warn('[Seguridad Webhook] Petición rechazada: formato de cabecera de firma inválido.');
+        res.status(403).json({ error: 'Forbidden: Invalid signature format' });
+        return;
     }
 
     if (!req.rawBody) {
@@ -30,19 +40,28 @@ export function verifyMetaSignature(req: Request, res: Response, next: NextFunct
         return;
     }
 
-    const parts = signatureHeader.split('=');
-    const algorithm = parts[0];
-    const providedSignatureHex = parts[1];
+    const parts = rawHeader.split('=');
+    if (parts.length !== 2) {
+        console.warn('[Seguridad Webhook] Petición rechazada: formato de firma inválido.');
+        res.status(403).json({ error: 'Forbidden: Invalid signature format' });
+        return;
+    }
 
-    if (!providedSignatureHex) {
-        console.warn('[Seguridad Webhook] Formato de firma no estándar:', signatureHeader);
-        return next();
+    const [algorithm, providedSignatureHex] = parts;
+    if (
+        (algorithm !== 'sha256' && algorithm !== 'sha1') ||
+        !providedSignatureHex ||
+        providedSignatureHex.length % 2 !== 0 ||
+        !/^[0-9a-fA-F]+$/.test(providedSignatureHex)
+    ) {
+        console.warn('[Seguridad Webhook] Petición rechazada: algoritmo o firma hexadecimal inválidos.');
+        res.status(403).json({ error: 'Forbidden: Invalid signature format' });
+        return;
     }
 
     try {
-        const hashAlgo = algorithm === 'sha256' ? 'sha256' : 'sha1';
         const expectedSignatureHex = crypto
-            .createHmac(hashAlgo, config.META_APP_SECRET)
+            .createHmac(algorithm, config.META_APP_SECRET)
             .update(req.rawBody)
             .digest('hex');
 
@@ -53,15 +72,15 @@ export function verifyMetaSignature(req: Request, res: Response, next: NextFunct
             providedBuffer.length !== expectedBuffer.length ||
             !crypto.timingSafeEqual(providedBuffer, expectedBuffer)
         ) {
-            console.warn('[Seguridad Webhook] Advertencia: Firma HMAC no coincide con META_APP_SECRET.');
-            // Permitir en desarrollo para no bloquear pruebas del panel
-            return next();
+            console.warn('[Seguridad Webhook] Petición rechazada: firma HMAC no coincide.');
+            res.status(403).json({ error: 'Forbidden: Invalid signature' });
+            return;
         }
 
         // Firma válida y verificada
         next();
     } catch (error) {
         console.error('[Seguridad Webhook] Error durante la validación de la firma:', error);
-        next();
+        res.status(403).json({ error: 'Forbidden: Signature verification failed' });
     }
 }

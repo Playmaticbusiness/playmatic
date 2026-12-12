@@ -33,16 +33,14 @@ app.get('/webhook', (req: Request, res: Response) => {
     const token = req.query['hub.verify_token'] as string | undefined;
     const challenge = req.query['hub.challenge'] as string | undefined;
 
-    console.log(`[Webhook Verification] Solicitud entrante: mode=${mode}, token=${token}`);
-
     if (mode === 'subscribe' && token === config.META_VERIFY_TOKEN) {
-        console.log('[Webhook Verification] ¡Verificación exitosa! Respondiendo con hub.challenge a Meta.');
+        console.log(`[Webhook Verification] mode=${mode ?? 'undefined'} | resultado=ok`);
         // Meta requiere devolver estrictamente el valor de hub.challenge como texto plano y código 200
         res.status(200).send(challenge);
         return;
     }
 
-    console.warn('[Webhook Verification] Verificación fallida: Token incorrecto o modo inválido.');
+    console.warn(`[Webhook Verification] mode=${mode ?? 'undefined'} | resultado=rechazada`);
     res.status(403).send('Forbidden: Token mismatch');
 });
 
@@ -62,11 +60,10 @@ app.post(
         // 1. Responder INMEDIATAMENTE con HTTP 200 OK a Meta para evitar reintentos y timeouts (< 5s)
         res.status(200).send('EVENT_RECEIVED');
 
-        console.log(`📋 [Payload de Meta recibido]:`);
-        console.log(JSON.stringify(req.body, null, 2));
-
         // 2. Procesar asíncronamente el payload sin bloquear la respuesta HTTP
         const payload = req.body as InstagramWebhookPayload;
+        const entryCount = Array.isArray(payload?.entry) ? payload.entry.length : 0;
+        console.log(`📋 [POST /webhook] Evento recibido: object=${payload?.object ?? 'desconocido'}, entries=${entryCount}`);
         processInstagramWebhook(payload).catch((err) => {
             console.error('[Webhook Async Error] Error no controlado al procesar evento:', err);
         });
@@ -79,7 +76,6 @@ const server = app.listen(config.PORT, () => {
     console.log(`🚀 [Playmatic] Servidor Webhook de Instagram Activo`);
     console.log(`📡 Puerto: http://localhost:${config.PORT}`);
     console.log(`🔗 Ruta Webhook: http://localhost:${config.PORT}/webhook`);
-    console.log(`🔑 Verify Token: ${config.META_VERIFY_TOKEN}`);
     console.log(`======================================================\n`);
 });
 

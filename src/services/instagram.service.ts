@@ -77,7 +77,6 @@ export async function processInstagramWebhook(payload: InstagramWebhookPayload):
         if (entry.messaging && Array.isArray(entry.messaging)) {
             for (const event of entry.messaging) {
                 const senderId = event.sender?.id;
-                const recipientId = event.recipient?.id;
                 const message = event.message;
 
                 if (!message) continue;
@@ -93,11 +92,9 @@ export async function processInstagramWebhook(payload: InstagramWebhookPayload):
                     continue;
                 }
 
-                console.log(`\n📩 [Instagram DM Recibido (Producción)]`);
-                console.log(`   De (Sender ID):    ${senderId}`);
-                console.log(`   Para (Account ID): ${recipientId}`);
-                console.log(`   Mensaje ID (MID):  ${message.mid}`);
-                console.log(`   Contenido:         "${messageText}"`);
+                console.log(
+                    `📩 [Instagram DM Recibido] sender=${senderId}, mid=${message.mid}, textLength=${messageText.length}`
+                );
 
                 await sendInstagramMessage(senderId, messageText);
             }
@@ -108,14 +105,18 @@ export async function processInstagramWebhook(payload: InstagramWebhookPayload):
         if (changes && Array.isArray(changes)) {
             for (const change of changes) {
                 if (change.field === 'messages') {
-                    console.log(`\n🧪 [Simulador de Prueba de Meta Recibido con Éxito]`);
-                    console.log(`   Campo verificado:  messages`);
-                    console.log(`   Valor de prueba:   `, JSON.stringify(change.value, null, 2));
-
                     const val = change.value;
                     const testSender = val?.sender?.id || 'TEST_USER_ID';
-                    const testText = val?.message?.text || (typeof val?.message === 'string' ? val.message : 'Mensaje de prueba de Meta Developers');
-                    console.log(`   Simulación OK: Se recibiría DM de "${testSender}" con texto: "${testText}"`);
+                    const testMid = val?.message?.mid || 'N/A';
+                    const testText =
+                        typeof val?.message?.text === 'string'
+                            ? val.message.text
+                            : typeof val?.message === 'string'
+                              ? val.message
+                              : '';
+                    console.log(
+                        `🧪 [Simulador Meta] field=messages, sender=${testSender}, mid=${testMid}, textLength=${testText.length}`
+                    );
                 }
             }
         }
