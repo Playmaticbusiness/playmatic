@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="none">
+  <defs>
+    <linearGradient id="pm_bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#181A20" />
+      <stop offset="100%" stop-color="#0D0E12" />
+    </linearGradient>
+    <linearGradient id="pm_metal" x1="18%" y1="15%" x2="85%" y2="85%">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="55%" stop-color="#D4D4D8" />
+      <stop offset="100%" stop-color="#8E8E96" />
+    </linearGradient>
+    <linearGradient id="pm_border" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#00F2FE" stop-opacity="0.45" />
+      <stop offset="100%" stop-color="#8B5CF6" stop-opacity="0.35" />
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="96" height="96" rx="22" fill="url(#pm_bg)" stroke="url(#pm_border)" stroke-width="2" />
+  <!-- Geometric Orbitron 'P' Vector Path -->
+  <path
+    fill-rule="evenodd"
+    clip-rule="evenodd"
+    d="M22 22H65C74.9411 22 82 28.7157 82 38.5V43.5C82 53.2843 74.9411 60 65 60H36V78H22V22ZM36 34V48H63.5C66.8137 48 69 45.9853 69 42.5V39.5C69 36.0147 66.8137 34 63.5 34H36Z"
+    fill="url(#pm_metal)"
+  />
+</svg>

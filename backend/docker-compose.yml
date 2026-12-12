@@ -1,0 +1,99 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: playmatic_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-playmatic}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-playmatic_secret}
+      POSTGRES_DB: ${POSTGRES_DB:-playmatic_db}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-playmatic} -d ${POSTGRES_DB:-playmatic_db}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - playmatic_net
+
+  redis:
+    image: redis:7.4-alpine
+    container_name: playmatic_redis
+    restart: unless-stopped
+    command: >
+      redis-server
+      --appendonly yes
+      --maxmemory 512mb
+      --maxmemory-policy noeviction
+      --requirepass ${REDIS_PASSWORD:-playmatic_redis_secret}
+    volumes:
+      - redis_data:/data
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-playmatic_redis_secret}", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - playmatic_net
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: playmatic_api
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      POSTGRES_HOST: postgres
+      REDIS_HOST: redis
+    volumes:
+      - ./app:/app/app
+      - ./tests:/app/tests
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - playmatic_net
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: playmatic_worker
+    restart: unless-stopped
+    command: ["arq", "app.workers.settings.WorkerSettings"]
+    env_file:
+      - .env
+    environment:
+      POSTGRES_HOST: postgres
+      REDIS_HOST: redis
+    volumes:
+      - ./app:/app/app
+      - ./tests:/app/tests
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      disable: true
+    networks:
+      - playmatic_net
+
+volumes:
+  postgres_data:
+  redis_data:
+
+networks:
+  playmatic_net:
+    driver: bridge

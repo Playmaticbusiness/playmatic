@@ -1,0 +1,110 @@
+# ==============================================================================
+# Playmatic Production Caddyfile (Caddy v2)
+# Domains: playmatic.es, www.playmatic.es, app.playmatic.es, api.playmatic.es
+# Automatic TLS (Let's Encrypt / ZeroSSL) + Cloudflare Real-IP & SSE Streaming
+# ==============================================================================
+
+{
+	email {$ACME_EMAIL:ops@playmatic.es}
+	servers {
+		protocols h1 h2 h3
+		trusted_proxies static private_ranges 173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18 108.162.192.0/18 190.93.240.0/20 188.114.96.0/20 197.234.240.0/22 198.41.128.0/17 162.158.0.0/15 104.16.0.0/13 104.24.0.0/14 172.64.0.0/13 131.0.72.0/22
+	}
+}
+
+# Reusable security headers snippet
+(security_headers) {
+	header {
+		Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()"
+		X-Permitted-Cross-Domain-Policies "none"
+		-Server
+		-X-Powered-By
+	}
+}
+
+# Canonical redirect from www to apex domain
+www.playmatic.es {
+	import security_headers
+	redir https://playmatic.es{uri} permanent
+}
+
+# Frontend Next.js 15 Dashboard & Web Application
+playmatic.es, app.playmatic.es {
+	import security_headers
+
+	header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https:; connect-src 'self' https://api.playmatic.es wss://api.playmatic.es; frame-ancestors 'none'; base-uri 'self'; form-action 'self';"
+
+	encode zstd gzip
+
+	reverse_proxy frontend:3000 {
+		health_uri /login
+		health_interval 30s
+		health_timeout 5s
+		header_up X-Real-IP {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+	}
+
+	log {
+		output stdout
+		format json
+	}
+}
+
+# Backend FastAPI Core, Meta Webhooks & Real-Time SSE/WebSocket Stream
+api.playmatic.es {
+	import security_headers
+
+	header Content-Security-Policy "default-src 'none'; frame-ancestors 'none';"
+
+	# Dedicated unbuffered handler for Server-Sent Events (SSE) and WebSockets
+	@realtime_stream {
+		path /api/v1/realtime/*
+	}
+	handle @realtime_stream {
+		header {
+			Cache-Control "no-cache, no-transform"
+			X-Accel-Buffering "no"
+			Connection "keep-alive"
+		}
+		reverse_proxy api:8000 {
+			flush_interval -1
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-Proto {scheme}
+			transport http {
+				read_timeout 24h
+				write_timeout 24h
+				response_header_timeout 30s
+			}
+		}
+	}
+
+	# Standard REST API & Meta Graph Webhooks (/api/v1/webhooks/meta, /api/v1/dashboard/*, /health/*)
+	handle {
+		encode zstd gzip {
+			match {
+				not header Content-Type text/event-stream*
+			}
+		}
+
+		request_body {
+			max_size 10MB
+		}
+
+		reverse_proxy api:8000 {
+			health_uri /health/live
+			health_interval 15s
+			health_timeout 5s
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-Proto {scheme}
+		}
+	}
+
+	log {
+		output stdout
+		format json
+	}
+}

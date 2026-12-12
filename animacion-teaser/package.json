@@ -1,0 +1,28 @@
+{
+  "name": "playmatic-product-card",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "studio": "remotion studio src/index.ts",
+    "render:card": "remotion render src/index.ts ProductCard out/frames --sequence --image-format=jpeg --jpeg-quality=95 --concurrency=4 && node scripts/encode.js out/frames out/product-card.mp4 1920 1080 30",
+    "render:teaser": "remotion render src/index.ts PlaymaticTeaser-16x9 out/teaser-frames --sequence --image-format=jpeg --jpeg-quality=95 --concurrency=4 && node scripts/encode.js out/teaser-frames out/playmatic-teaser.mp4 1920 1080 60",
+    "render:teaser-vertical": "remotion render src/index.ts PlaymaticTeaser-9x16 out/teaser-vertical-frames --sequence --image-format=jpeg --jpeg-quality=95 --concurrency=4 && node scripts/encode.js out/teaser-vertical-frames out/playmatic-teaser-vertical.mp4 1080 1920 60",
+    "render": "npm run render:teaser"
+  },
+  "dependencies": {
+    "@remotion/cli": "4.0.242",
+    "@remotion/paths": "^4.0.242",
+    "@remotion/zod-types": "^4.0.242",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "remotion": "4.0.242",
+    "zod": "^3.22.3"
+  },
+  "devDependencies": {
+    "@types/react": "18.3.12",
+    "mp4-muxer": "^5.2.2",
+    "potrace": "^2.1.8",
+    "puppeteer-core": "^23.11.1",
+    "typescript": "5.6.3"
+  }
+}

@@ -1,15 +1,33 @@
-# Dependencias
+# Dependencias y herramientas locales
 node_modules/
 .netlify/
+.tools/
+.venv/
+venv/
 
 # Datos Privados (IMPORTANTE: No borrar)
 scripts/credentials.json
 .env
+.env.*
+!.env.example
+!.env.prod.example
 
-# Reportes Locales
+# Reportes y respaldos locales
 reports/
+backups/
 *.xlsx
+
+# Compilados, cachés y renders pesados
+.next/
+out/
+dist/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.tsbuildinfo
+*.log
 
 # Otros
 .DS_Store
-dist/

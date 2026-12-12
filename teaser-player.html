@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Playmatic Teaser - Reproductor</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+    body {
+      background: radial-gradient(circle at 50% 20%, #0d1117 0%, #05070a 100%);
+      color: #f0f6fc;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 30px 20px;
+    }
+    header {
+      text-align: center;
+      margin-bottom: 24px;
+    }
+    h1 {
+      font-size: 26px;
+      letter-spacing: 2px;
+      color: #00E5FF;
+      text-transform: uppercase;
+      margin-bottom: 8px;
+    }
+    p {
+      color: #8b949e;
+      font-size: 14px;
+      letter-spacing: 1px;
+    }
+    .tabs {
+      display: flex;
+      gap: 12px;
+      margin-bottom: 24px;
+    }
+    .tab-btn {
+      background: #161b22;
+      border: 1px solid #30363d;
+      color: #c9d1d9;
+      padding: 10px 20px;
+      border-radius: 8px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.2s ease;
+    }
+    .tab-btn:hover {
+      background: #21262d;
+      border-color: #8b949e;
+    }
+    .tab-btn.active {
+      background: #00E5FF;
+      color: #05070a;
+      border-color: #00E5FF;
+      box-shadow: 0 0 16px rgba(0, 229, 255, 0.4);
+    }
+    .viewer {
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      width: 100%;
+      max-width: 1200px;
+      min-height: 540px;
+    }
+    .video-card {
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      background: #0d1117;
+      border: 1px solid #30363d;
+      border-radius: 16px;
+      padding: 20px;
+      box-shadow: 0 20px 40px rgba(0,0,0,0.6);
+    }
+    .video-card.active {
+      display: flex;
+    }
+    .video-card.vertical video {
+      width: 340px;
+      height: 604px;
+      border-radius: 12px;
+      background: #000;
+      box-shadow: 0 0 24px rgba(0, 229, 255, 0.2);
+    }
+    .video-card.horizontal video {
+      width: 100%;
+      max-width: 960px;
+      height: auto;
+      aspect-ratio: 16 / 9;
+      border-radius: 12px;
+      background: #000;
+      box-shadow: 0 0 24px rgba(0, 229, 255, 0.2);
+    }
+    .info {
+      margin-top: 14px;
+      display: flex;
+      gap: 16px;
+      align-items: center;
+      font-size: 13px;
+      color: #8b949e;
+    }
+    .badge {
+      background: #21262d;
+      padding: 4px 10px;
+      border-radius: 6px;
+      color: #58a6ff;
+      font-family: monospace;
+    }
+    .btn-download {
+      display: inline-block;
+      margin-top: 12px;
+      padding: 8px 16px;
+      background: #238636;
+      color: #fff;
+      text-decoration: none;
+      border-radius: 6px;
+      font-size: 13px;
+      font-weight: 600;
+      transition: background 0.2s;
+    }
+    .btn-download:hover {
+      background: #2ea043;
+    }
+  </style>
+</head>
+<body>
+
+  <header>
+    <h1>Playmatic Teaser Video</h1>
+    <p>Visualizador interactivo de los formatos renderizados</p>
+  </header>
+
+  <div class="tabs">
+    <button class="tab-btn active" onclick="showTab('vertical')">📱 Instagram Story (9:16)</button>
+    <button class="tab-btn" onclick="showTab('horizontal')">🖥️ Horizontal Cinemático (16:9)</button>
+  </div>
+
+  <div class="viewer">
+    <!-- FORMATO 9:16 STORY -->
+    <div id="card-vertical" class="video-card vertical active">
+      <video id="vid-vertical" controls autoplay loop playsinline>
+        <source src="out/playmatic-teaser-vertical.mp4" type="video/mp4">
+        Tu navegador no soporta el formato de vídeo.
+      </video>
+      <div class="info">
+        <span class="badge">1080 × 1920 (9:16)</span>
+        <span class="badge">60 FPS</span>
+        <span class="badge">15 Segundos</span>
+      </div>
+      <a href="out/playmatic-teaser-vertical.mp4" download class="btn-download">Descargar MP4 Vertical</a>
+    </div>
+
+    <!-- FORMATO 16:9 HORIZONTAL -->
+    <div id="card-horizontal" class="video-card horizontal">
+      <video id="vid-horizontal" controls loop playsinline>
+        <source src="out/playmatic-teaser.mp4" type="video/mp4">
+        Tu navegador no soporta el formato de vídeo.
+      </video>
+      <div class="info">
+        <span class="badge">1920 × 1080 (16:9)</span>
+        <span class="badge">60 FPS</span>
+        <span class="badge">15 Segundos</span>
+      </div>
+      <a href="out/playmatic-teaser.mp4" download class="btn-download">Descargar MP4 Horizontal</a>
+    </div>
+  </div>
+
+  <script>
+    function showTab(type) {
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+      document.querySelectorAll('.video-card').forEach(c => c.classList.remove('active'));
+
+      const vidV = document.getElementById('vid-vertical');
+      const vidH = document.getElementById('vid-horizontal');
+
+      if (type === 'vertical') {
+        event.target.classList.add('active');
+        document.getElementById('card-vertical').classList.add('active');
+        vidH.pause();
+        vidV.play();
+      } else {
+        event.target.classList.add('active');
+        document.getElementById('card-horizontal').classList.add('active');
+        vidV.pause();
+        vidH.play();
+      }
+    }
+  </script>
+
+</body>
+</html>
