@@ -1,10 +1,11 @@
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 import uuid
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import structlog
+from arq import cron
 
 from sqlalchemy import select
 
@@ -458,6 +459,26 @@ async def _enqueue_turn_notifications(
             )
 
 
+def token_needs_refresh(extra_metadata: dict[str, Any] | None, now: datetime | None = None) -> bool:
+    """True si el token caduca en menos de 10 días o no consta su caducidad."""
+    now = now or datetime.now(timezone.utc)
+    meta = extra_metadata or {}
+    expires_raw = meta.get("token_expires_at")
+    if expires_raw:
+        try:
+            expires = datetime.fromisoformat(str(expires_raw).replace("Z", "+00:00"))
+            if expires.tzinfo is None:
+                expires = expires.replace(tzinfo=timezone.utc)
+            return expires - now < timedelta(days=10)
+        except ValueError:
+            return True
+    refreshed_at = meta.get("refreshed_at_epoch")
+    expires_in = meta.get("expires_in_seconds")
+    if refreshed_at and expires_in:
+        expires = datetime.fromtimestamp(int(refreshed_at) + int(expires_in), tz=timezone.utc)
+        return expires - now < timedelta(days=10)
+    return True
+
 async def refresh_expiring_meta_tokens(ctx: dict[str, Any]) -> dict[str, Any]:
     """Background task that refreshes long-lived Meta tokens and synchronizes Playmatic master-managed channels."""
     meta_client: MetaGraphClient = ctx.get("meta_client") or MetaGraphClient()
@@ -475,12 +496,22 @@ async def refresh_expiring_meta_tokens(ctx: dict[str, Any]) -> dict[str, Any]:
             ):
                 master_count += 1
                 continue
+            if not token_needs_refresh(cred.extra_metadata):
+                continue
             new_tok, info = await meta_client.refresh_long_lived_token(tok)
             if new_tok and new_tok != tok:
                 cred.access_token = new_tok
                 refreshed_count += 1
             meta_dict = dict(cred.extra_metadata or {})
             meta_dict.update(info)
+            if info.get("refreshed") and info.get("expires_in_seconds"):
+                meta_dict["token_expires_at"] = (
+                    datetime.now(timezone.utc) + timedelta(seconds=int(info["expires_in_seconds"]))
+                ).isoformat()
+                meta_dict.pop("token_refresh_error", None)
+            elif not info.get("refreshed"):
+                meta_dict["token_refresh_error"] = str(info.get("error") or info.get("reason") or "unknown")
+                meta_dict["token_refresh_error_at"] = datetime.now(timezone.utc).isoformat()
             cred.extra_metadata = meta_dict
         await session.commit()
 
@@ -528,3 +559,4 @@ class WorkerSettings:
     keep_result = 3600
     max_tries = 5
     poll_delay = 0.05
+    cron_jobs = [cron(refresh_expiring_meta_tokens, hour=4, minute=0)]  # diario 04:00 UTC
