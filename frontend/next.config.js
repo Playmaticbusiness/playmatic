@@ -3,14 +3,8 @@ const nextConfig = {
   output: "standalone",
   reactStrictMode: true,
   poweredByHeader: false,
-  async rewrites() {
-    return [
-      {
-        source: "/api/v1/:path*",
-        destination: "http://127.0.0.1:8000/api/v1/:path*",
-      },
-    ];
-  },
+  // `/api/v1/*` is proxied to FastAPI by the BFF route handler in
+  // `src/app/api/v1/[...path]/route.ts` (see BACKEND_API_URL there).
 };
 
 module.exports = nextConfig;

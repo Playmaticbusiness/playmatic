@@ -52,7 +52,8 @@ services:
       NODE_ENV: production
       PORT: 3000
       HOSTNAME: 0.0.0.0
-      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-https://api.playmatic.es/api/v1}
+      # Server-only BFF proxy target (internal service, never exposed to JS).
+      BACKEND_API_URL: ${BACKEND_API_URL:-http://api:8000/api/v1}
     expose:
       - "3000"
     healthcheck:

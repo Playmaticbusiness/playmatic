@@ -31,32 +31,37 @@ import type {
   ReservationStatus,
   RestaurantTableRead,
   TableLiveStatusResponse,
+  AuthSessionResponse,
   TenantRead,
-  TokenResponse,
 } from "@/types/api";
 
-const RAW_CONFIGURED_API_URL = (
-  process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api/v1"
-).replace(/\/$/, "");
-
+/**
+ * The browser only talks to the panel origin. `/api/v1/*` is served by the
+ * Next.js BFF proxy (`src/app/api/v1/[...path]/route.ts`), which forwards to
+ * FastAPI server-side and keeps the session in HttpOnly cookies. No session
+ * token is ever exposed to JavaScript or persisted in localStorage.
+ */
 export function getBaseApiUrl(): string {
   if (typeof window !== "undefined") {
-    const host = window.location.hostname;
-    const isRemoteHost = host !== "localhost" && host !== "127.0.0.1";
-    const pointsToLocalBackend =
-      RAW_CONFIGURED_API_URL.includes("localhost:") ||
-      RAW_CONFIGURED_API_URL.includes("127.0.0.1:");
-    if (isRemoteHost && pointsToLocalBackend) {
-      return `${window.location.origin}/api/v1`;
-    }
+    return `${window.location.origin}/api/v1`;
   }
-  return RAW_CONFIGURED_API_URL;
+  return "/api/v1";
 }
 
-export const BASE_API_URL = RAW_CONFIGURED_API_URL;
+export const BASE_API_URL = "/api/v1";
 
-const ACCESS_TOKEN_STORAGE_KEY = "playmatic_access_token";
-const REFRESH_TOKEN_STORAGE_KEY = "playmatic_refresh_token";
+/** Legacy localStorage keys from the pre-cookie session; purged on sight. */
+const LEGACY_TOKEN_STORAGE_KEYS = [
+  "playmatic_access_token",
+  "playmatic_refresh_token",
+];
+
+export function clearLegacyTokenStorage(): void {
+  if (typeof window === "undefined") return;
+  for (const key of LEGACY_TOKEN_STORAGE_KEYS) {
+    window.localStorage.removeItem(key);
+  }
+}
 
 export class ApiClientError extends Error {
   public readonly statusCode: number;
@@ -77,64 +82,20 @@ export class ApiClientError extends Error {
   }
 }
 
-let inMemoryAccessToken: string | null = null;
-let inMemoryRefreshToken: string | null = null;
-let activeRefreshPromise: Promise<string | null> | null = null;
-
-export const tokenStorage = {
-  getAccessToken(): string | null {
-    if (inMemoryAccessToken) return inMemoryAccessToken;
-    if (typeof window !== "undefined") {
-      return window.localStorage.getItem(ACCESS_TOKEN_STORAGE_KEY);
-    }
-    return null;
-  },
-
-  getRefreshToken(): string | null {
-    if (inMemoryRefreshToken) return inMemoryRefreshToken;
-    if (typeof window !== "undefined") {
-      return window.localStorage.getItem(REFRESH_TOKEN_STORAGE_KEY);
-    }
-    return null;
-  },
-
-  setTokens(accessToken: string, refreshToken: string): void {
-    inMemoryAccessToken = accessToken;
-    inMemoryRefreshToken = refreshToken;
-    if (typeof window !== "undefined") {
-      window.localStorage.setItem(ACCESS_TOKEN_STORAGE_KEY, accessToken);
-      window.localStorage.setItem(REFRESH_TOKEN_STORAGE_KEY, refreshToken);
-      const secureFlag =
-        window.location.protocol === "https:" ? "; Secure" : "";
-      document.cookie = `${ACCESS_TOKEN_STORAGE_KEY}=${encodeURIComponent(
-        accessToken
-      )}; Path=/; Max-Age=3600; SameSite=Lax${secureFlag}`;
-    }
-  },
-
-  clearTokens(): void {
-    inMemoryAccessToken = null;
-    inMemoryRefreshToken = null;
-    if (typeof window !== "undefined") {
-      window.localStorage.removeItem(ACCESS_TOKEN_STORAGE_KEY);
-      window.localStorage.removeItem(REFRESH_TOKEN_STORAGE_KEY);
-      document.cookie = `${ACCESS_TOKEN_STORAGE_KEY}=; Path=/; Max-Age=0; SameSite=Lax`;
-    }
-  },
-};
+let activeRefreshPromise: Promise<boolean> | null = null;
 
 /**
- * Attempt to refresh the JWT session using `/auth/refresh` (via HttpOnly cookie or stored refresh_token).
+ * Renew the session via the HttpOnly refresh cookie (`/auth/refresh`).
+ * The backend rotates both cookies; JavaScript never sees the tokens.
  * Deduplicates concurrent 401 refresh calls using a shared promise.
  */
-export async function tryRefreshAccessToken(): Promise<string | null> {
+export async function tryRefreshAccessToken(): Promise<boolean> {
   if (activeRefreshPromise) {
     return activeRefreshPromise;
   }
 
   activeRefreshPromise = (async () => {
     try {
-      const storedRefresh = tokenStorage.getRefreshToken();
       const response = await fetch(`${getBaseApiUrl()}/auth/refresh`, {
         method: "POST",
         credentials: "include",
@@ -142,22 +103,11 @@ export async function tryRefreshAccessToken(): Promise<string | null> {
           "Content-Type": "application/json",
           Accept: "application/json",
         },
-        body: JSON.stringify(
-          storedRefresh ? { refresh_token: storedRefresh } : {}
-        ),
+        body: JSON.stringify({}),
       });
-
-      if (!response.ok) {
-        tokenStorage.clearTokens();
-        return null;
-      }
-
-      const data = (await response.json()) as TokenResponse;
-      tokenStorage.setTokens(data.access_token, data.refresh_token);
-      return data.access_token;
+      return response.ok;
     } catch {
-      tokenStorage.clearTokens();
-      return null;
+      return false;
     } finally {
       activeRefreshPromise = null;
     }
@@ -174,8 +124,8 @@ interface RequestOptions extends Omit<RequestInit, "body"> {
 
 /**
  * Core HTTP request wrapper with:
- * - Automatic `credentials: 'include'` for HttpOnly cookies + `Authorization: Bearer <token>` header fallback
- * - Transparent 401 token refresh and retry
+ * - Automatic `credentials: 'include'` so the HttpOnly session cookies ride along
+ * - Transparent 401 session refresh (refresh cookie) and single retry
  * - Structured parsing of `PlaymaticError` responses
  */
 export async function apiRequest<T>(
@@ -198,20 +148,13 @@ export async function apiRequest<T>(
     });
   }
 
-  const buildHeaders = (tokenOverride?: string | null): HeadersInit => {
+  const buildHeaders = (): HeadersInit => {
     const reqHeaders: Record<string, string> = {
       Accept: "application/json",
       ...(headers as Record<string, string>),
     };
     if (body !== undefined) {
       reqHeaders["Content-Type"] = "application/json";
-    }
-    const token =
-      tokenOverride !== undefined
-        ? tokenOverride
-        : tokenStorage.getAccessToken();
-    if (token) {
-      reqHeaders["Authorization"] = `Bearer ${token}`;
     }
     return reqHeaders;
   };
@@ -230,12 +173,12 @@ export async function apiRequest<T>(
     !endpoint.includes("/auth/login") &&
     !endpoint.includes("/auth/refresh")
   ) {
-    const newAccessToken = await tryRefreshAccessToken();
-    if (newAccessToken) {
+    const refreshed = await tryRefreshAccessToken();
+    if (refreshed) {
       response = await fetch(url.toString(), {
         ...restInit,
         credentials: "include",
-        headers: buildHeaders(newAccessToken),
+        headers: buildHeaders(),
         body: body !== undefined ? JSON.stringify(body) : undefined,
       });
     }
@@ -273,14 +216,14 @@ export async function apiRequest<T>(
  */
 export const playmaticApi = {
   auth: {
-    async login(credentials: LoginRequest): Promise<TokenResponse> {
-      const data = await apiRequest<TokenResponse>("/auth/login", {
+    async login(credentials: LoginRequest): Promise<AuthSessionResponse> {
+      // Purge any pre-cookie session before the HttpOnly cookies are set.
+      clearLegacyTokenStorage();
+      return apiRequest<AuthSessionResponse>("/auth/login", {
         method: "POST",
         body: credentials,
         skipAuthRefresh: true,
       });
-      tokenStorage.setTokens(data.access_token, data.refresh_token);
-      return data;
     },
 
     async logout(): Promise<void> {
@@ -290,7 +233,7 @@ export const playmaticApi = {
           skipAuthRefresh: true,
         });
       } finally {
-        tokenStorage.clearTokens();
+        clearLegacyTokenStorage();
       }
     },
 
@@ -633,15 +576,14 @@ export const playmaticApi = {
       );
     },
 
-    async switchToClient(tenantId: string): Promise<TokenResponse> {
-      const data = await apiRequest<TokenResponse>(
+    async switchToClient(tenantId: string): Promise<AuthSessionResponse> {
+      // The backend rotates the HttpOnly session cookies to the client tenant.
+      return apiRequest<AuthSessionResponse>(
         `/dashboard/clients/${tenantId}/switch`,
         {
           method: "POST",
         }
       );
-      tokenStorage.setTokens(data.access_token, data.refresh_token);
-      return data;
     },
   },
 };

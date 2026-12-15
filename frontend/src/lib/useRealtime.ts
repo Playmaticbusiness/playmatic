@@ -1,11 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  BASE_API_URL,
-  tokenStorage,
-  tryRefreshAccessToken,
-} from "@/lib/api";
+import { getBaseApiUrl, tryRefreshAccessToken } from "@/lib/api";
 import type {
   ConversationStatusChangedEventData,
   MessageEventData,
@@ -174,12 +170,10 @@ class RealtimeStreamManager {
     this.status = isRetry ? "RECONNECTING" : "CONNECTING";
     this.notifyState();
 
-    let token = tokenStorage.getAccessToken();
-    if (isRetry || !token) {
-      const refreshed = await tryRefreshAccessToken();
-      if (refreshed) {
-        token = refreshed;
-      }
+    if (isRetry) {
+      // The access cookie may have expired while disconnected; renew the
+      // session through the HttpOnly refresh cookie before reconnecting.
+      await tryRefreshAccessToken();
     }
 
     if (this.subscribers.size === 0) {
@@ -187,10 +181,9 @@ class RealtimeStreamManager {
       return;
     }
 
-    const streamUrl = new URL(`${BASE_API_URL}/realtime/stream`);
-    if (token) {
-      streamUrl.searchParams.set("token", token);
-    }
+    // Same-origin stream through the BFF proxy; the HttpOnly access cookie
+    // authenticates it, so no token travels in the URL.
+    const streamUrl = new URL(`${getBaseApiUrl()}/realtime/stream`);
 
     const es = new EventSource(streamUrl.toString(), {
       withCredentials: true,

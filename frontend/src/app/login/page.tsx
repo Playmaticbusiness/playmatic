@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   AlertCircle,
@@ -11,7 +11,12 @@ import {
   ShieldCheck,
   Store,
 } from "lucide-react";
-import { ApiClientError, playmaticApi } from "@/lib/api";
+import {
+  ApiClientError,
+  clearLegacyTokenStorage,
+  playmaticApi,
+  tryRefreshAccessToken,
+} from "@/lib/api";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { Logo } from "@/components/ui/Logo";
@@ -27,6 +32,28 @@ export default function LoginPage() {
   const [showTenantSlug, setShowTenantSlug] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  // If the access cookie expired but the HttpOnly refresh cookie is still
+  // valid, renew the session silently instead of asking for credentials.
+  useEffect(() => {
+    clearLegacyTokenStorage();
+    let cancelled = false;
+    void (async () => {
+      const refreshed = await tryRefreshAccessToken();
+      if (!refreshed || cancelled) return;
+      const redirect = new URLSearchParams(window.location.search).get(
+        "redirect"
+      );
+      const target =
+        redirect && redirect.startsWith("/") && !redirect.startsWith("//")
+          ? redirect
+          : "/dashboard/reservations";
+      router.replace(target);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [router]);
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();

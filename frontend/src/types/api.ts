@@ -39,9 +39,11 @@ export interface AuthenticatedUserDTO {
   is_active: boolean;
 }
 
-export interface TokenResponse {
-  access_token: string;
-  refresh_token: string;
+/**
+ * Session response as seen by the browser. The BFF proxy strips the token
+ * fields; the session itself lives in HttpOnly cookies.
+ */
+export interface AuthSessionResponse {
   token_type: string;
   expires_in: number;
   user: AuthenticatedUserDTO;

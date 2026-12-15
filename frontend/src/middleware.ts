@@ -21,16 +21,17 @@ function isAppSubdomainHost(hostname: string): boolean {
 }
 
 /**
- * Check if the incoming request carries an active session token cookie or Authorization header.
+ * Check whether the request carries the HttpOnly session cookie set through
+ * the BFF proxy. The refresh cookie is scoped to `/api/v1/auth`, so page
+ * requests only ever present the access cookie; when it has expired the
+ * login page silently renews the session via the refresh cookie.
  */
 function hasActiveSession(request: NextRequest): boolean {
   const accessToken = request.cookies.get(ACCESS_TOKEN_COOKIE)?.value;
   const refreshToken = request.cookies.get(REFRESH_TOKEN_COOKIE)?.value;
-  const authHeader = request.headers.get("authorization");
   return Boolean(
     (accessToken && accessToken.trim().length > 0) ||
-      (refreshToken && refreshToken.trim().length > 0) ||
-      (authHeader && authHeader.toLowerCase().startsWith("bearer "))
+      (refreshToken && refreshToken.trim().length > 0)
   );
 }
 
@@ -47,7 +48,10 @@ export function middleware(request: NextRequest): NextResponse {
       return NextResponse.redirect(new URL(targetPath, request.url));
     }
 
-    if (pathname.startsWith("/dashboard") && !isAuthenticated) {
+    if (
+      (pathname.startsWith("/dashboard") || pathname.startsWith("/admin")) &&
+      !isAuthenticated
+    ) {
       const loginUrl = new URL("/login", request.url);
       loginUrl.searchParams.set("redirect", pathname);
       return NextResponse.redirect(loginUrl);
