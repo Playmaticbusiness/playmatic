@@ -1340,6 +1340,65 @@ class MetaOAuthExchangeResponse(BaseModel):
     message: str
 
 
+def _build_meta_oauth_authorization_url(
+    *, provider: str, redirect_uri: str, state_token: str
+) -> tuple[str, str]:
+    """Build the Meta authorization URL, forcing re-authentication.
+
+    Without this, Meta silently reuses the Instagram/Facebook session already
+    saved in the browser, so whoever connects a restaurant cannot sign in
+    with a different account (e.g. an admin onboarding a client while logged
+    into their personal Instagram). Instagram Login takes
+    ``force_reauth=true``; Facebook Login takes
+    ``auth_type=reauthenticate`` (combined with ``rerequest`` so declined
+    permissions are asked again). The callback and code exchange are
+    unaffected: Meta still redirects to ``redirect_uri`` with ``code`` and
+    ``state``.
+    """
+    if provider == "instagram":
+        ig_app_id = (
+            settings.META_INSTAGRAM_APP_ID.strip()
+            or settings.META_APP_ID.strip()
+            or "1412249054133616"
+        )
+        ig_scopes = "instagram_business_basic,instagram_business_manage_messages"
+        query_str = urlencode(
+            {
+                "force_reauth": "true",
+                "client_id": ig_app_id,
+                "redirect_uri": redirect_uri.strip(),
+                "response_type": "code",
+                "scope": ig_scopes,
+                "state": state_token,
+            }
+        )
+        return f"https://www.instagram.com/oauth/authorize?{query_str}", ig_app_id
+
+    fb_app_id = settings.META_APP_ID.strip() or "1412249054133616"
+    api_ver = settings.META_GRAPH_API_VERSION
+    fb_scopes = ",".join(
+        [
+            "pages_show_list",
+            "pages_messaging",
+            "instagram_basic",
+            "instagram_manage_messages",
+            "pages_read_engagement",
+            "pages_manage_metadata",
+        ]
+    )
+    query_str = urlencode(
+        {
+            "client_id": fb_app_id,
+            "redirect_uri": redirect_uri.strip(),
+            "state": state_token,
+            "response_type": "code",
+            "auth_type": "reauthenticate,rerequest",
+            "scope": fb_scopes,
+        }
+    )
+    return f"https://www.facebook.com/{api_ver}/dialog/oauth?{query_str}", fb_app_id
+
+
 @router.get(
     "/meta/oauth-url",
     response_model=MetaOAuthUrlResponse,
@@ -1380,49 +1439,11 @@ async def get_meta_oauth_authorization_url(
         algorithm=settings.JWT_ALGORITHM,
     )
 
-    if normalized_provider == "instagram":
-        ig_app_id = (
-            settings.META_INSTAGRAM_APP_ID.strip()
-            or settings.META_APP_ID.strip()
-            or "1412249054133616"
-        )
-        ig_scopes = "instagram_business_basic,instagram_business_manage_messages"
-        query_str = urlencode(
-            {
-                "client_id": ig_app_id,
-                "redirect_uri": redirect_uri.strip(),
-                "response_type": "code",
-                "scope": ig_scopes,
-                "state": state_token,
-            }
-        )
-        auth_url = f"https://www.instagram.com/oauth/authorize?{query_str}"
-        effective_app_id = ig_app_id
-    else:
-        fb_app_id = settings.META_APP_ID.strip() or "1412249054133616"
-        api_ver = settings.META_GRAPH_API_VERSION
-        fb_scopes = ",".join(
-            [
-                "pages_show_list",
-                "pages_messaging",
-                "instagram_basic",
-                "instagram_manage_messages",
-                "pages_read_engagement",
-                "pages_manage_metadata",
-            ]
-        )
-        query_str = urlencode(
-            {
-                "client_id": fb_app_id,
-                "redirect_uri": redirect_uri.strip(),
-                "state": state_token,
-                "response_type": "code",
-                "auth_type": "rerequest",
-                "scope": fb_scopes,
-            }
-        )
-        auth_url = f"https://www.facebook.com/{api_ver}/dialog/oauth?{query_str}"
-        effective_app_id = fb_app_id
+    auth_url, effective_app_id = _build_meta_oauth_authorization_url(
+        provider=normalized_provider,
+        redirect_uri=redirect_uri,
+        state_token=state_token,
+    )
 
     return MetaOAuthUrlResponse(
         authorization_url=auth_url,
