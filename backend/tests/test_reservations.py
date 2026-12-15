@@ -1,6 +1,6 @@
 import asyncio
 from dataclasses import dataclass, field
-from datetime import datetime, time, timezone
+from datetime import datetime, time, timedelta, timezone
 from typing import Any
 import uuid
 from zoneinfo import ZoneInfo
@@ -21,6 +21,7 @@ from app.domain.models.reservation import (
     RestaurantTable,
 )
 from app.domain.models.tenant import Tenant
+from app.llm.tools import get_playmatic_tool_declarations
 from app.schemas.reservation import ReservationCreateCommand
 from app.services.agent_service import AgentService
 from app.services.reservation_service import ReservationService
@@ -134,6 +135,17 @@ class InMemoryReservationRepository:
             and window_start <= r.reservation_time <= window_end
         ]
 
+    async def get_table_by_id(
+        self,
+        *,
+        tenant_id: uuid.UUID,
+        table_id: uuid.UUID,
+    ) -> RestaurantTable | None:
+        for t in self.tables:
+            if t.tenant_id == tenant_id and t.id == table_id:
+                return t
+        return None
+
     async def create_reservation(
         self,
         *,
@@ -168,6 +180,33 @@ class InMemoryReservationRepository:
         )
         self.reservations.append(res)
         return res
+
+
+class FakeSession:
+    """Records commits; `on_commit` simulates PostgreSQL releasing FOR UPDATE locks."""
+
+    def __init__(self) -> None:
+        self.commit_calls = 0
+        self.on_commit = None
+
+    async def commit(self) -> None:
+        self.commit_calls += 1
+        if self.on_commit is not None:
+            self.on_commit()
+
+
+class RecordingEventPublisher:
+    def __init__(self, session: FakeSession, *, fail: bool = False) -> None:
+        self._session = session
+        self._fail = fail
+        self.published: list[dict[str, Any]] = []
+        self.commit_calls_at_publish: list[int] = []
+
+    async def publish_reservation_created(self, *, tenant_id: uuid.UUID, reservation: dict[str, Any]) -> None:
+        self.commit_calls_at_publish.append(self._session.commit_calls)
+        if self._fail:
+            raise RuntimeError("event bus unavailable")
+        self.published.append(reservation)
 
 
 @pytest.fixture
@@ -227,7 +266,15 @@ def restaurant_fixture() -> tuple[ReservationService, InMemoryReservationReposit
         areas=[salon],
         tables=[table_t1],
     )
-    service = ReservationService(session=None)  # type: ignore[arg-type]
+    session = FakeSession()
+    session.on_commit = repo.release_locks
+    service = ReservationService(
+        session=session,  # type: ignore[arg-type]
+        event_publisher=RecordingEventPublisher(session),  # type: ignore[arg-type]
+        # Fixed clock before the November 2026 slots used across this module,
+        # so past/horizon validation is deterministic.
+        now_provider=lambda: datetime(2026, 11, 1, 12, 0, tzinfo=timezone.utc),
+    )
     service._repo = repo  # type: ignore[assignment]
     return service, repo, tenant
 
@@ -535,3 +582,161 @@ async def test_kitchen_closing_and_simultaneous_quota_and_instagram_phone_valida
     )
     assert tool_output["status"] == "VALIDATION_ERROR"
 
+
+
+def _booking_cmd(
+    slot_dt: datetime,
+    *,
+    name: str = "Ana Gómez",
+    phone: str = "+34600111222",
+    party_size: int = 4,
+) -> ReservationCreateCommand:
+    return ReservationCreateCommand(
+        customer_name=name,
+        customer_phone=phone,
+        party_size=party_size,
+        reservation_time=slot_dt,
+    )
+
+
+@pytest.mark.asyncio
+async def test_event_published_only_after_commit_and_publish_failure_is_swallowed(
+    restaurant_fixture: tuple[ReservationService, InMemoryReservationRepository, Tenant],
+) -> None:
+    """P0-1: commit precedes publish; a publish failure never breaks a confirmed booking."""
+    service, repo, tenant = restaurant_fixture
+    madrid_tz = ZoneInfo("Europe/Madrid")
+    slot_dt = datetime(2026, 11, 6, 21, 0, tzinfo=madrid_tz)
+    publisher = service._event_publisher  # type: ignore[attr-defined]
+    session = service._session  # type: ignore[attr-defined]
+
+    created = await service.create_reservation_atomic(
+        tenant_id=tenant.id,
+        reservation_data=_booking_cmd(slot_dt),
+    )
+    assert session.commit_calls == 1
+    # At publish time the commit had already happened (locks released).
+    assert publisher.commit_calls_at_publish == [1]
+    assert len(publisher.published) == 1
+    assert publisher.published[0]["id"] == str(created.id)
+
+    # Second booking with a failing publisher: still confirmed, no exception.
+    failing = RecordingEventPublisher(session, fail=True)
+    service._event_publisher = failing  # type: ignore[assignment]
+    created_2 = await service.create_reservation_atomic(
+        tenant_id=tenant.id,
+        reservation_data=_booking_cmd(
+            datetime(2026, 11, 13, 21, 0, tzinfo=madrid_tz),
+            name="Luis Pérez",
+            phone="+34600333444",
+        ),
+    )
+    assert created_2.status == ReservationStatus.CONFIRMED
+    assert len(repo.reservations) == 2
+    assert session.commit_calls == 2
+
+
+def test_tool_descriptions_route_cancellations_and_changes_to_human() -> None:
+    """P0-2: book_table must never be used to cancel/modify; escalate_to_human must."""
+    declarations = {d["name"]: d["description"] for d in get_playmatic_tool_declarations()}
+    book_desc = declarations["book_table"].lower()
+    escalate_desc = declarations["escalate_to_human"].lower()
+    assert "cancelar o modificar" in book_desc
+    assert "escalate_to_human" in book_desc
+    assert "cancelación o modificación" in escalate_desc
+    assert "book_table" in escalate_desc
+
+
+@pytest.mark.asyncio
+async def test_past_and_too_far_in_advance_reservations_are_rejected(
+    restaurant_fixture: tuple[ReservationService, InMemoryReservationRepository, Tenant],
+) -> None:
+    """P0-3: past slots and bookings beyond the 90-day horizon are rejected."""
+    service, repo, tenant = restaurant_fixture
+    madrid_tz = ZoneInfo("Europe/Madrid")
+    # Fixture clock: 2026-11-01 12:00 UTC.
+    past_dt = datetime(2026, 10, 30, 21, 0, tzinfo=madrid_tz)
+    far_dt = datetime(2026, 11, 1, 21, 0, tzinfo=madrid_tz) + timedelta(days=120)
+
+    past_check = await service.check_availability(
+        tenant_id=tenant.id, target_time=past_dt, party_size=4
+    )
+    assert past_check.is_available is False
+    assert past_check.reason_code == "PAST_RESERVATION_TIME"
+
+    far_check = await service.check_availability(
+        tenant_id=tenant.id, target_time=far_dt, party_size=4
+    )
+    assert far_check.is_available is False
+    assert far_check.reason_code == "TOO_FAR_IN_ADVANCE"
+
+    with pytest.raises(ReservationConflictError) as past_exc:
+        await service.create_reservation_atomic(
+            tenant_id=tenant.id, reservation_data=_booking_cmd(past_dt)
+        )
+    assert past_exc.value.code == "PAST_RESERVATION_TIME"
+    repo.release_locks()
+
+    with pytest.raises(ReservationConflictError) as far_exc:
+        await service.create_reservation_atomic(
+            tenant_id=tenant.id, reservation_data=_booking_cmd(far_dt)
+        )
+    assert far_exc.value.code == "TOO_FAR_IN_ADVANCE"
+    repo.release_locks()
+    assert repo.reservations == []
+
+
+@pytest.mark.asyncio
+async def test_emergency_pause_blocks_create_reservation_atomic(
+    restaurant_fixture: tuple[ReservationService, InMemoryReservationRepository, Tenant],
+) -> None:
+    """P0-4: emergency_booking_pause is enforced on create, not only on check."""
+    service, repo, tenant = restaurant_fixture
+    madrid_tz = ZoneInfo("Europe/Madrid")
+    slot_dt = datetime(2026, 11, 6, 21, 0, tzinfo=madrid_tz)
+    tenant.settings["emergency_booking_pause"] = {
+        "enabled": True,
+        "date": "2026-11-06",
+        "shift": "cena",
+    }
+
+    check = await service.check_availability(
+        tenant_id=tenant.id, target_time=slot_dt, party_size=4
+    )
+    assert check.is_available is False
+    assert check.reason_code == "SHIFT_CLOSED_BY_MANAGER"
+
+    with pytest.raises(ReservationConflictError) as exc:
+        await service.create_reservation_atomic(
+            tenant_id=tenant.id, reservation_data=_booking_cmd(slot_dt)
+        )
+    assert exc.value.code == "SHIFT_CLOSED_BY_MANAGER"
+    repo.release_locks()
+    assert repo.reservations == []
+
+
+@pytest.mark.asyncio
+async def test_duplicate_create_is_idempotent(
+    restaurant_fixture: tuple[ReservationService, InMemoryReservationRepository, Tenant],
+) -> None:
+    """P0-5: retrying the same booking returns the existing reservation, no second table."""
+    service, repo, tenant = restaurant_fixture
+    madrid_tz = ZoneInfo("Europe/Madrid")
+    slot_dt = datetime(2026, 11, 6, 21, 0, tzinfo=madrid_tz)
+    publisher = service._event_publisher  # type: ignore[attr-defined]
+
+    first = await service.create_reservation_atomic(
+        tenant_id=tenant.id,
+        reservation_data=_booking_cmd(slot_dt, phone="+34 600 111 222"),
+    )
+    # Retry with the same number in national format.
+    replay = await service.create_reservation_atomic(
+        tenant_id=tenant.id,
+        reservation_data=_booking_cmd(slot_dt, phone="600111222"),
+    )
+    assert replay.id == first.id
+    assert replay.reservation_code == first.reservation_code
+    assert replay.table_number == first.table_number
+    assert len(repo.reservations) == 1
+    # The event is published once, for the original creation only.
+    assert len(publisher.published) == 1

@@ -1,4 +1,5 @@
 from datetime import datetime, time, timedelta, timezone
+from collections.abc import Callable
 from typing import Any
 import uuid
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -41,10 +42,12 @@ class ReservationService:
         session: AsyncSession,
         *,
         event_publisher: EventPublisher | None = None,
+        now_provider: Callable[[], datetime] | None = None,
     ) -> None:
         self._session = session
         self._repo = ReservationRepository(session)
         self._event_publisher = event_publisher or EventPublisher()
+        self._now_provider = now_provider or (lambda: datetime.now(timezone.utc))
 
     async def get_business_info_summary(self, tenant_id: uuid.UUID) -> dict[str, Any]:
         """Return structured restaurant metadata, operating hours, and active dining areas."""
@@ -124,36 +127,41 @@ class ReservationService:
             )
         )
 
-        # 0. Check if manager activated an emergency booking pause for this local date
-        raw_pause = (
-            tenant.settings.get("emergency_booking_pause")
-            if isinstance(tenant.settings, dict)
-            else None
+        # 0. Reject past / excessively distant reservations before any other check.
+        window_error = self._validate_reservation_window(
+            tenant=tenant,
+            target_utc=target_utc,
+            target_local=target_local,
         )
-        if isinstance(raw_pause, dict) and raw_pause.get("enabled") is True:
-            paused_date = str(raw_pause.get("date") or "").strip()
-            paused_shift = str(raw_pause.get("shift") or "all").strip().lower()
-            target_date_iso = target_local.strftime("%Y-%m-%d")
-            is_comida = (target_local.hour, target_local.minute) < (17, 30)
-            shift_matches = (
-                paused_shift == "all"
-                or (paused_shift == "comida" and is_comida)
-                or (paused_shift == "cena" and not is_comida)
+        if window_error is not None:
+            code, message = window_error
+            return AvailabilityCheckResult(
+                is_available=False,
+                reason_code=code,
+                message=message,
+                requested_time_utc=target_utc,
+                requested_time_local_iso=target_local.isoformat(),
+                shift_name=None,
+                candidate_tables=[],
+                alternative_times_local=[],
             )
-            if (not paused_date or paused_date == target_date_iso) and shift_matches:
-                return AvailabilityCheckResult(
-                    is_available=False,
-                    reason_code="SHIFT_CLOSED_BY_MANAGER",
-                    message=(
-                        f"El encargado de sala ha cerrado temporalmente la admisión de nuevas "
-                        f"reservas online para el servicio solicitado ({target_date_iso}) por aforo completo."
-                    ),
-                    requested_time_utc=target_utc,
-                    requested_time_local_iso=target_local.isoformat(),
-                    shift_name=None,
-                    candidate_tables=[],
-                    alternative_times_local=[],
-                )
+
+        # 0b. Check if manager activated an emergency booking pause for this local date
+        if self._is_emergency_paused(tenant, target_local):
+            target_date_iso = target_local.strftime("%Y-%m-%d")
+            return AvailabilityCheckResult(
+                is_available=False,
+                reason_code="SHIFT_CLOSED_BY_MANAGER",
+                message=(
+                    f"El encargado de sala ha cerrado temporalmente la admisión de nuevas "
+                    f"reservas online para el servicio solicitado ({target_date_iso}) por aforo completo."
+                ),
+                requested_time_utc=target_utc,
+                requested_time_local_iso=target_local.isoformat(),
+                shift_name=None,
+                candidate_tables=[],
+                alternative_times_local=[],
+            )
 
         # 1. Validate operating hours and kitchen closing window in tenant local timezone
         post_close_grace = int(tenant.settings.get("post_close_dining_grace_minutes", 30))
@@ -328,6 +336,46 @@ class ReservationService:
             )
         )
 
+        # Idempotency first (still under the Tenant FOR UPDATE lock): a retry of
+        # the exact same booking returns the existing reservation instead of
+        # taking a second table, even if a pause was activated meanwhile.
+        duplicate = await self._find_duplicate_reservation(
+            tenant_id=tenant_id,
+            reservation_data=reservation_data,
+            target_utc=target_utc,
+        )
+        if duplicate is not None:
+            duplicate_dto = await self._reservation_to_dto(tenant_id, duplicate)
+            # Commit only to release the FOR UPDATE locks; nothing was written
+            # and no event is re-published for an idempotent replay.
+            await self._session.commit()
+            logger.info(
+                "reservation_duplicate_replay_returned",
+                tenant_id=str(tenant_id),
+                reservation_id=str(duplicate.id),
+                reservation_code=duplicate.reservation_code,
+            )
+            return duplicate_dto
+
+        window_error = self._validate_reservation_window(
+            tenant=tenant,
+            target_utc=target_utc,
+            target_local=target_local,
+        )
+        if window_error is not None:
+            code, message = window_error
+            raise ReservationConflictError(message=message, code=code)
+
+        if self._is_emergency_paused(tenant, target_local):
+            raise ReservationConflictError(
+                message=(
+                    "El encargado de sala ha cerrado temporalmente la admisión de nuevas "
+                    f"reservas online para el servicio solicitado ({target_local.strftime('%Y-%m-%d')}) "
+                    "por aforo completo."
+                ),
+                code="SHIFT_CLOSED_BY_MANAGER",
+            )
+
         # Resolve optional area_id from area_preference string if provided
         resolved_area_id = reservation_data.area_id
         if resolved_area_id is None and reservation_data.area_preference:
@@ -440,19 +488,161 @@ class ReservationService:
             reservation_time_utc=target_utc.isoformat(),
         )
 
-        reservation_dto = ReservationRead(
+        reservation_dto = self._build_reservation_dto(reservation, assigned_table)
+
+        # Commit BEFORE publishing: this releases the FOR UPDATE locks and
+        # guarantees the event never announces a reservation that a later
+        # caller-side commit failure could roll back (phantom booking).
+        await self._session.commit()
+
+        try:
+            await self._event_publisher.publish_reservation_created(
+                tenant_id=tenant_id,
+                reservation=reservation_dto.model_dump(mode="json"),
+            )
+        except Exception:
+            # The reservation is already durable; a notification failure must
+            # not surface as a booking error or provoke a duplicate retry.
+            logger.exception(
+                "reservation_created_event_publish_failed",
+                tenant_id=str(tenant_id),
+                reservation_id=str(reservation.id),
+                reservation_code=reservation.reservation_code,
+            )
+
+        return reservation_dto
+
+    def _validate_reservation_window(
+        self,
+        *,
+        tenant: Tenant,
+        target_utc: datetime,
+        target_local: datetime,
+    ) -> tuple[str, str] | None:
+        """Reject past reservations and bookings beyond the advance horizon.
+
+        Configurable per tenant via ``min_reservation_lead_minutes`` (default
+        0) and ``max_reservation_advance_days`` (default 90).
+        """
+        settings_dict = tenant.settings if isinstance(tenant.settings, dict) else {}
+        min_lead_minutes = self._safe_non_negative_int(
+            settings_dict.get("min_reservation_lead_minutes"), default=0
+        )
+        max_advance_days = self._safe_non_negative_int(
+            settings_dict.get("max_reservation_advance_days"), default=90
+        )
+
+        now_utc = self._now_provider()
+        if now_utc.tzinfo is None:
+            now_utc = now_utc.replace(tzinfo=timezone.utc)
+        now_utc = now_utc.astimezone(timezone.utc)
+
+        if target_utc < now_utc + timedelta(minutes=min_lead_minutes):
+            return (
+                "PAST_RESERVATION_TIME",
+                "La fecha y hora solicitadas ya han pasado o no respetan la "
+                "antelación mínima de reserva. Elige un horario futuro.",
+            )
+
+        today_local = now_utc.astimezone(target_local.tzinfo).date()
+        if target_local.date() > today_local + timedelta(days=max_advance_days):
+            return (
+                "TOO_FAR_IN_ADVANCE",
+                f"Solo se aceptan reservas con un máximo de {max_advance_days} "
+                "días de antelación.",
+            )
+        return None
+
+    @staticmethod
+    def _safe_non_negative_int(value: Any, *, default: int) -> int:
+        try:
+            return max(0, int(value))
+        except (TypeError, ValueError):
+            return default
+
+    @staticmethod
+    def _is_emergency_paused(tenant: Tenant, target_local: datetime) -> bool:
+        """Whether the manager's emergency pause covers `target_local`'s shift."""
+        raw_pause = (
+            tenant.settings.get("emergency_booking_pause")
+            if isinstance(tenant.settings, dict)
+            else None
+        )
+        if not (isinstance(raw_pause, dict) and raw_pause.get("enabled") is True):
+            return False
+        paused_date = str(raw_pause.get("date") or "").strip()
+        paused_shift = str(raw_pause.get("shift") or "all").strip().lower()
+        target_date_iso = target_local.strftime("%Y-%m-%d")
+        is_comida = (target_local.hour, target_local.minute) < (17, 30)
+        shift_matches = (
+            paused_shift == "all"
+            or (paused_shift == "comida" and is_comida)
+            or (paused_shift == "cena" and not is_comida)
+        )
+        return (not paused_date or paused_date == target_date_iso) and shift_matches
+
+    async def _find_duplicate_reservation(
+        self,
+        *,
+        tenant_id: uuid.UUID,
+        reservation_data: ReservationCreateCommand,
+        target_utc: datetime,
+    ) -> Reservation | None:
+        """Find an active reservation that makes this create an idempotent replay.
+
+        Same tenant, exact start time and party size, and either the same
+        normalized customer phone or the same conversation.
+        """
+        candidates = await self._repo.list_reservations_in_window(
+            tenant_id=tenant_id,
+            window_start=target_utc,
+            window_end=target_utc,
+        )
+        incoming_phone = self._normalize_phone(reservation_data.customer_phone)
+        for existing in candidates:
+            existing_time = existing.reservation_time
+            if existing_time.tzinfo is None:
+                existing_time = existing_time.replace(tzinfo=timezone.utc)
+            if existing_time.astimezone(timezone.utc) != target_utc:
+                continue
+            if existing.party_size != reservation_data.party_size:
+                continue
+            same_phone = (
+                bool(incoming_phone)
+                and self._normalize_phone(existing.customer_phone) == incoming_phone
+            )
+            same_conversation = (
+                reservation_data.conversation_id is not None
+                and existing.conversation_id == reservation_data.conversation_id
+            )
+            if same_phone or same_conversation:
+                return existing
+        return None
+
+    @staticmethod
+    def _normalize_phone(phone: str | None) -> str:
+        """Digits-only phone key; Spanish numbers compare by their last 9 digits."""
+        digits = "".join(ch for ch in (phone or "") if ch.isdigit())
+        if digits.startswith("00"):
+            digits = digits[2:]
+        if len(digits) > 9:
+            digits = digits[-9:]
+        return digits
+
+    @staticmethod
+    def _build_reservation_dto(
+        reservation: Reservation,
+        table: RestaurantTable | None,
+    ) -> ReservationRead:
+        return ReservationRead(
             id=reservation.id,
             reservation_code=reservation.reservation_code,
             management_url=reservation.management_url,
             tenant_id=reservation.tenant_id,
             conversation_id=reservation.conversation_id,
             table_id=reservation.table_id,
-            table_number=assigned_table.table_number if assigned_table else None,
-            area_name=(
-                assigned_table.dining_area.name
-                if assigned_table and assigned_table.dining_area
-                else None
-            ),
+            table_number=table.table_number if table else None,
+            area_name=table.dining_area.name if table and table.dining_area else None,
             customer_name=reservation.customer_name,
             customer_phone=reservation.customer_phone,
             customer_email=reservation.customer_email,
@@ -464,12 +654,20 @@ class ReservationService:
             created_at=reservation.created_at,
         )
 
-        await self._event_publisher.publish_reservation_created(
-            tenant_id=tenant_id,
-            reservation=reservation_dto.model_dump(mode="json"),
-        )
-
-        return reservation_dto
+    async def _reservation_to_dto(
+        self,
+        tenant_id: uuid.UUID,
+        reservation: Reservation,
+    ) -> ReservationRead:
+        table: RestaurantTable | None = None
+        if reservation.table_id is not None:
+            get_table = getattr(self._repo, "get_table_by_id", None)
+            if get_table is not None:
+                table = await get_table(
+                    tenant_id=tenant_id,
+                    table_id=reservation.table_id,
+                )
+        return self._build_reservation_dto(reservation, table)
 
     async def _find_matching_shift(
         self,

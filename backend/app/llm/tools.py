@@ -165,7 +165,8 @@ class EscalateToHumanInput(BaseModel):
         max_length=500,
         description=(
             "Concise explanation in Spanish of why the conversation is being transferred to restaurant staff "
-            "(e.g. large group event > max capacity, complaint, complex custom menu request, or explicit user request)."
+            "(e.g. cancellation or modification of an existing reservation with its code/name/phone and requested change, "
+            "large group event > max capacity, complaint, complex custom menu request, or explicit user request)."
         ),
     )
     urgency: Literal["low", "medium", "high"] = Field(
@@ -229,10 +230,13 @@ def get_playmatic_tool_declarations() -> list[dict[str, Any]]:
             "type": "function",
             "name": "book_table",
             "description": (
-                "Formaliza y bloquea atómicamente una reserva en la base de datos. "
+                "Formaliza y bloquea atómicamente una reserva NUEVA en la base de datos. "
                 "SOLO invocar cuando se conozcan con certeza: `customer_name`, `customer_phone`, "
                 "`party_size` y `reservation_datetime`. NUNCA confirmar una reserva al usuario sin "
-                "que esta herramienta haya devuelto `status: 'CONFIRMED'`."
+                "que esta herramienta haya devuelto `status: 'CONFIRMED'`. "
+                "PROHIBIDO usarla para cancelar o modificar una reserva existente (cambio de hora, "
+                "fecha o número de comensales): eso dejaría la reserva original activa ocupando "
+                "otra mesa. Toda cancelación o modificación debe derivarse a `escalate_to_human`."
             ),
             "parameters": {
                 "type": "object",
@@ -280,7 +284,11 @@ def get_playmatic_tool_declarations() -> list[dict[str, Any]]:
             "description": (
                 "Transfiere la conversación al personal humano del restaurante (`HUMAN_HANDOFF`) "
                 "cuando el cliente pide hablar con una persona, el grupo supera el aforo máximo por mesa, "
-                "o existe una incidencia/consulta especial que requiere atención humana."
+                "o existe una incidencia/consulta especial que requiere atención humana. "
+                "OBLIGATORIO usarla para cualquier cancelación o modificación de una reserva ya "
+                "existente (cambio de hora, fecha o comensales), porque el bot no puede cancelar ni "
+                "modificar reservas: nunca crees otra reserva con `book_table` en su lugar. Incluye "
+                "en `reason` el localizador, nombre, teléfono y el cambio solicitado."
             ),
             "parameters": {
                 "type": "object",
